@@ -1,0 +1,54 @@
+name: build
+
+# يشتغل لوحده مع كل push، أو يدوي من تبويب Actions
+# الوظيفة الوحيدة هنا: بناء SnapPlusAttest.dylib (arm64 + arm64e) ورفعه artifact
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Syntax check
+        run: |
+          xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -fblocks \
+            -miphoneos-version-min=15.0 -arch arm64 \
+            -framework Foundation -framework UIKit \
+            Sources/*.m
+
+      - name: Build dylib (arm64 + arm64e)
+        run: |
+          chmod +x build.sh
+          OUT=build ./build.sh
+
+      - name: Verify
+        run: |
+          set -e
+          test -s build/SnapPlusAttest.dylib
+          lipo -info build/SnapPlusAttest.dylib
+          otool -D build/SnapPlusAttest.dylib || true
+          echo "--- load commands (دليل إنه dylib سليم) ---"
+          otool -l build/SnapPlusAttest.dylib | grep -A3 LC_ID_DYLIB || true
+          echo "--- constructor symbol ---"
+          nm -g build/SnapPlusAttest.dylib | grep -E "SPInstall|SPBuildAttestPayload" || true
+          ls -l build/SnapPlusAttest.dylib
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnapPlusAttest-dylib
+          path: build/SnapPlusAttest.dylib
+          if-no-files-found: error
