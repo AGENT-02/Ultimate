@@ -1,5 +1,5 @@
 //
-//  SPCore.m — SnapPlusAttest shared runtime helpers
+//  SPCore.m â SnapPlusAttest shared runtime helpers
 //
 
 #import "SPCore.h"
@@ -173,6 +173,219 @@ NSInteger SPSwapPrefixes(NSString *classContains,
     return hits;
 }
 
+#pragma mark - type-safe neutralisers
+
+//  Stubs are separate C functions, not blocks, so the ABI is exactly what the
+//  caller expects: the value goes back in the same register class the real
+//  method used. Nothing here reads `self` or `_cmd`.
+
+static void            sp_r_void(void)                 { }
+static id              sp_r_obj(id s, SEL c)           { return nil; }
+static void           *sp_r_ptr(id s, SEL c)           { return NULL; }
+static char            sp_r_c(id s, SEL c)             { return 0; }
+static unsigned char   sp_r_C(id s, SEL c)             { return 0; }
+static short           sp_r_s(id s, SEL c)             { return 0; }
+static unsigned short  sp_r_S(id s, SEL c)             { return 0; }
+static int             sp_r_i(id s, SEL c)             { return 0; }
+static unsigned int    sp_r_I(id s, SEL c)             { return 0; }
+static long            sp_r_l(id s, SEL c)             { return 0; }
+static unsigned long   sp_r_L(id s, SEL c)             { return 0; }
+static long long       sp_r_q(id s, SEL c)             { return 0; }
+static unsigned long long sp_r_Q(id s, SEL c)          { return 0; }
+static float           sp_r_f(id s, SEL c)             { return 0.0f; }
+static double          sp_r_d(id s, SEL c)             { return 0.0; }
+static long double     sp_r_D(id s, SEL c)             { return 0.0L; }
+
+IMP SPStubForReturnType(const char *types) {
+    if (!types || !types[0]) return NULL;
+    switch (types[0]) {
+        case 'v': return (IMP)sp_r_void;
+        case '@':            // object / block / Class-as-id
+        case '#':
+        case ':': return (IMP)sp_r_obj;
+        case '*':
+        case '^': return (IMP)sp_r_ptr;
+        case 'c': return (IMP)sp_r_c;
+        case 'B':
+        case 'C': return (IMP)sp_r_C;
+        case 's': return (IMP)sp_r_s;
+        case 'S': return (IMP)sp_r_S;
+        case 'i': return (IMP)sp_r_i;
+        case 'I': return (IMP)sp_r_I;
+        case 'l': return (IMP)sp_r_l;
+        case 'L': return (IMP)sp_r_L;
+        case 'q': return (IMP)sp_r_q;
+        case 'Q': return (IMP)sp_r_Q;
+        case 'f': return (IMP)sp_r_f;
+        case 'd': return (IMP)sp_r_d;
+        case 'D': return (IMP)sp_r_D;
+        default:  return NULL;   // '{' struct  '(' union  '[' array  'b' bitfield
+    }
+}
+
+BOOL SPNeutralizeMethod(Method m) {
+    if (!m) return NO;
+    const char *types = method_getTypeEncoding(m);
+    IMP stub = SPStubForReturnType(types);
+    if (!stub) {
+        SPTrace(@"[shield] SKIP %s â return type '%s' is not representable, method left untouched",
+                sel_getName(method_getName(m)), types ?: "?");
+        return NO;
+    }
+    if (method_getImplementation(m) == stub) return YES;
+    method_setImplementation(m, stub);
+    return YES;
+}
+
+void SPNeutralizeSelector(Class cls, SEL sel) {
+    if (!cls || !sel) return;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) m = class_getClassMethod(cls, sel);
+    SPNeutralizeMethod(m);
+}
+
+NSInteger SPSwapAllClassesSafe(NSString *selName, NSString *nameContains) {
+    if (!selName.length) return 0;
+    int n = 0;
+    Class *cs = SPAllClasses(&n);
+    if (!cs) return 0;
+
+    SEL sel = NSSelectorFromString(selName);
+    const char *filter = nameContains.length ? nameContains.UTF8String : NULL;
+    NSInteger hits = 0, skipped = 0, logged = 0;
+
+    for (int i = 0; i < n; i++) {
+        Class c = cs[i];
+        const char *nm = class_getName(c);
+        if (!nm) continue;
+        if (filter && !strstr(nm, filter)) continue;
+
+        Method m = class_getInstanceMethod(c, sel);
+        if (!m) continue;
+
+        const char *types = method_getTypeEncoding(m);
+        IMP stub = SPStubForReturnType(types);
+        if (!stub) {
+            skipped++;
+            if (logged++ < 20) {
+                SPTrace(@"[shield] SKIP %s %s ('%s')", nm, sel_getName(sel), types ?: "?");
+            }
+            continue;
+        }
+        if (method_getImplementation(m) == stub) continue;
+        method_setImplementation(m, stub);
+        hits++;
+    }
+    free(cs);
+    SPTrace(@"[shield] %@ -> %ld neutralised, %ld skipped (bad return type)",
+            selName, (long)hits, (long)skipped);
+    return hits;
+}
+
+NSInteger SPSwapPrefixesSafe(NSString *classContains,
+                             NSArray<NSString *> *selPrefixes) {
+    if (!selPrefixes.count) return 0;
+    int n = 0;
+    Class *cs = SPAllClasses(&n);
+    if (!cs) return 0;
+
+    const char *filter = classContains.length ? classContains.UTF8String : NULL;
+    NSInteger hits = 0, skipped = 0, logged = 0;
+
+    for (int i = 0; i < n; i++) {
+        Class c = cs[i];
+        const char *nm = class_getName(c);
+        if (!nm) continue;
+        if (filter && !strstr(nm, filter)) continue;
+
+        unsigned int mc = 0;
+        Method *methods = class_copyMethodList(c, &mc);
+        if (!methods) continue;
+
+        for (unsigned int k = 0; k < mc; k++) {
+            Method m = methods[k];
+            const char *sn = sel_getName(method_getName(m));
+            if (!sn) continue;
+
+            BOOL match = NO;
+            for (NSString *prefix in selPrefixes) {
+                if (strncmp(sn, prefix.UTF8String, prefix.length) == 0) { match = YES; break; }
+            }
+            if (!match) continue;
+
+            const char *types = method_getTypeEncoding(m);
+            IMP stub = SPStubForReturnType(types);
+            if (!stub) {
+                skipped++;
+                if (logged++ < 20) SPTrace(@"[shield] SKIP %s %s ('%s')", nm, sn, types ?: "?");
+                continue;
+            }
+            if (method_getImplementation(m) == stub) continue;
+            method_setImplementation(m, stub);
+            hits++;
+        }
+        free(methods);
+    }
+    free(cs);
+    SPTrace(@"[shield] %@* -> %ld neutralised, %ld skipped (bad return type)",
+            classContains ?: @"(?)*", (long)hits, (long)skipped);
+    return hits;
+}
+
+#pragma mark - fast-enumeration guard
+
+//  Only reached for objects whose class does NOT implement fast enumeration â
+//  i.e. exactly the situations that used to raise
+//  "-[... countByEnumeratingWithState:objects:count:]: unrecognized selector".
+//  Answering 0 turns the loop into a no-op instead of an abort.
+static NSUInteger sp_fa_empty(id self, SEL _cmd, void *state,
+                              id __unsafe_unretained *buffer, NSUInteger len) {
+    static int logged = 0;
+    if (logged < 25) {
+        logged++;
+        SPTrace(@"[fa-guard] %s is not a collection â enumerated as empty",
+                class_getName(object_getClass(self)));
+    }
+    return 0;
+}
+
+void SPInstallFAGuard(void) {
+    if (SPOff(@"nofa_guard")) {
+        SPTrace(@"[fa-guard] disabled by marker nofa_guard");
+        return;
+    }
+    SEL sel = NSSelectorFromString(@"countByEnumeratingWithState:objects:count:");
+    if (!sel) return;
+    if (class_addMethod([NSObject class], sel, (IMP)sp_fa_empty, "Q@:^v^@Q")) {
+        SPTrace(@"[fa-guard] installed on NSObject (empty enumeration fallback)");
+    } else {
+        SPTrace(@"[fa-guard] already present on NSObject â left as is");
+    }
+}
+
+#pragma mark - crash logger
+
+static NSUncaughtExceptionHandler *g_prevExceptionHandler = NULL;
+
+static void sp_uncaught(NSException *e) {
+    @try {
+        NSMutableString *s = [NSMutableString string];
+        [s appendFormat:@"uncaught %@\nreason=%@\n", e.name, e.reason];
+        if (e.userInfo) [s appendFormat:@"userInfo=%@\n", e.userInfo];
+        NSArray *sym = [e callStackSymbols];
+        if (sym.count) [s appendFormat:@"stack=\n%@\n", [sym componentsJoinedByString:@"\n"]];
+        SPWriteText(@"sp_crash.log", s);
+    } @catch (NSException *inner) { (void)inner; }
+    if (g_prevExceptionHandler) g_prevExceptionHandler(e);
+}
+
+void SPInstallCrashLogger(void) {
+    if (SPOff(@"nocrashlog")) return;
+    g_prevExceptionHandler = NSGetUncaughtExceptionHandler();
+    NSSetUncaughtExceptionHandler(sp_uncaught);
+    SPTrace(@"[crashlog] uncaught exception handler installed");
+}
+
 Class SPClassLike(NSString *needle) {
     if (!needle.length) return Nil;
     Class direct = NSClassFromString(needle);
@@ -198,13 +411,18 @@ NSString *SPStr(id obj) {
     if (!obj) return @"nil";
     uintptr_t p = (uintptr_t)obj;
     if (p < 0x10000) return [NSString stringWithFormat:@"%ld", (long)(intptr_t)p];   // scalar passed as id
-    if ([obj isKindOfClass:[NSString class]])     return obj;
-    if ([obj isKindOfClass:[NSNumber class]])     return [obj stringValue];
-    if ([obj isKindOfClass:[NSData class]])       return [NSString stringWithFormat:@"<data %luB>", (unsigned long)[(NSData *)obj length]];
-    if ([obj isKindOfClass:[NSArray class]])      return [NSString stringWithFormat:@"<array %lu>", (unsigned long)[(NSArray *)obj count]];
-    if ([obj isKindOfClass:[NSDictionary class]]) return [NSString stringWithFormat:@"<dict %lu>", (unsigned long)[(NSDictionary *)obj count]];
-    if ([obj isKindOfClass:[NSObject class]])     return [obj description] ?: @"?";
-    return @"?";
+    if (p & 0x7) return [NSString stringWithFormat:@"0x%lx (tagged/raw)", (unsigned long)p];
+    @try {
+        if ([obj isKindOfClass:[NSString class]])     return obj;
+        if ([obj isKindOfClass:[NSNumber class]])     return [obj stringValue];
+        if ([obj isKindOfClass:[NSData class]])       return [NSString stringWithFormat:@"<data %luB>", (unsigned long)[(NSData *)obj length]];
+        if ([obj isKindOfClass:[NSArray class]])      return [NSString stringWithFormat:@"<array %lu>", (unsigned long)[(NSArray *)obj count]];
+        if ([obj isKindOfClass:[NSDictionary class]]) return [NSString stringWithFormat:@"<dict %lu>", (unsigned long)[(NSDictionary *)obj count]];
+        return [obj description] ?: @"?";
+    } @catch (NSException *e) {
+        (void)e;
+        return [NSString stringWithFormat:@"0x%lx (not an object)", (unsigned long)p];
+    }
 }
 
 NSString *SPHexStr(NSData *d) {
