@@ -1,4 +1,4 @@
-# build بديل بـ Theos (اختياري — الأساسي هو build.sh / GitHub Actions)
+# build Ø¨Ø¯ÙŠÙ„ Ø¨Ù€ Theos (Ø§Ø®ØªÙŠØ§Ø±ÙŠ â€” Ø§Ù„Ø£Ø³Ø§Ø³ÙŠ Ù‡Ùˆ build.sh / GitHub Actions)
 ARCHS = arm64 arm64e
 TARGET = iphone:clang:latest:15.0
 INSTALL_TARGET_PROCESSES = Snapchat
@@ -16,6 +16,7 @@ SnapPlusAttest_FILES = Sources/SPCore.m \
                        Sources/SPTelemetry.m \
                        Sources/SPIdentity.m \
                        Sources/SPCloak.m \
+                       Sources/SPPayloadPipe.m \
                        Sources/SPBoot.m \
                        Sources/SnapPlusAttest.m
 SnapPlusAttest_CFLAGS = -fobjc-arc -fblocks -O2
