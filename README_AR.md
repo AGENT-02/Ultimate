@@ -220,3 +220,89 @@ Theos أو أي build system، ومش بتلمس UI ولا gestures ولا ال�
   الـ endpoints (`/api/v1/sa/enroll`, `/api/v1/sa/session`)، وأسماء الفانكشنز الداخلية.
 - **متحققش منه**: الكود هنا ما اتبناش ولا اتجرب على جهاز — مفيش iOS SDK في بيئة
   الكتابة. لازم تعمله build عندك وتجربه. لو ظهر خطأ compile ابعتلي النص وأنا أظبطه.
+
+---
+
+# v1.1 — الطبقة الكاملة (كل اللي كان ناقص)
+
+النسخة القديمة كانت بتثبّت 4 حاجات بس (`SPShield` + `SPDeviceFP` + `SPF2Seal` +
+`SPHeaderInject`). بـ SnapKM فيه ٦٠+ وحدة، وسيبت أغلبها. النسخة دي بتحط كل حاجة
+اتفكّت من الباينري في مكانها، وبتثبتها كلها من نقطة واحدة.
+
+## نقطة الدخول
+
+`SPBootInstall()` — ودّي constructor بيشتغل لوحده، مش محتاج تنده حاجة:
+
+```
+Documents/sp_off            ← اقفل كل حاجة (اختبار)
+Documents/sp_both           ← شغّل طبقتنا فوق SnapKM (لو SnapKM موجود)
+Documents/sp_debug.txt      ← لوج زيادة
+```
+
+الترتيب مش عشوائي — كل طبقة بتعتمد على اللي قبلها:
+
+| # | المرحلة | الملف | بتعمل إيه |
+|---|---------|-------|-----------|
+| 1 | identity | `SPDeviceFP.m` | `devfp` / `devuuid` / `f42` قبل أي hook |
+| 2 | attestation | `SPShield.m` | `DCAppAttestService` + `DCDevice` → مسار fallback |
+| 3 | attestation | `SPTelemetry.m` | قتل `_logPayloadCreationEvent:` و `reportCrashEvent…` |
+| 4 | telemetry | `SPTelemetry.m` | `SCBlizzard*` + `handleScreenCapturedNotification:` |
+| 5 | export | `SPTelemetry.m` | `compact_raw.bin` / `f2inject.bin` / `att_f6_inject.bin` |
+| 6 | argos | `SPArgos.m` | التقاط `getAttestationHeaders…` + `getArgosTokenAsync…` |
+| 7 | wire | `SPHeaderInject.m` | التقاط/إعادة كتابة هيدر `att` |
+| 8 | seal | `SPF2Seal.m` | فك الحرق + `sa_*` → `/api/v1/sa/enroll` + `/session` |
+| 9 | cloak | `SPIdentity.m` + `SPCloak.m` | `namestrip` + إخفاء آثار الجيلبريك |
+
+## الماركرز (كل وحدة ليها مفتاح)
+
+| ماركر | بيقفل إيه |
+|-------|-----------|
+| `no1toff` | `attestshield` (لوج pre-login + crash telemetry) |
+| `noblizz` | `blizzshield` |
+| `noscreen` | `screenshield` |
+| `noargos` | `argocap` |
+| `noattdump` | تصدير البايلود |
+| `nodevshield` | `devshield` |
+| `nostrip` | `namestrip` |
+| `noheaderinject` | حقن/التقاط الهيدر |
+| `nof2seal` | `sa_*` client |
+| `nocloak` | إخفاء ملفات الجيلبريك |
+| `noaudit` / `noheaderaudit` | التقارير |
+| `notrace` | اللوج |
+
+**اختياري (مقفول افتراضيًا):** `frtrace`، `kcdump`، `kcdump_raw`، `devhash`،
+`idaudit`، `cloak_scrub`.
+
+## اللي بيتكتب على الجهاز
+
+```
+Documents/sp_boot.log          ← سطر لكل مرحلة + نجحت ولا لأ
+Documents/sp_trace.log         ← اللوج التفصيلي
+Documents/sp_cloak_audit.txt   ← إيه اللي شايفه Snap من آثار الجيلبريك
+Documents/sp_header_audit.txt  ← load commands بتاعة الباينري الرئيسي
+Documents/idaudit.txt          ← كل الهوية + البايلودات في تقرير واحد
+Documents/compact_raw.bin      ← f1+f2+f6 خام (ده اللي بتاخده لجهاز نضيف)
+```
+
+## إيه اللي **مش** ممكن أصلاً (بصراحة)
+
+1. **شاشة «Due to unusual activity … temporarily disabled»** — دي فلاج على
+   الحساب/الجهاز من السيرفر. مفيش dylib بيرفع الفلاج. اللي بيشتغل هو إنك
+   **متوصّلش للشاشة دي من الأول**: بايلود سليم + بصمة جهاز ثابتة + **حساب جديد**.
+   حساب اتقفل خلاص — لازم حساب تاني، مفيش حل من جوه التطبيق.
+2. **`sigcloak` / `symcloak` / `headerclean`** — دي **مش** هوكات. إخفاء
+   الـ dylib من `dyld` ومن جدول الرموز شغل linker:
+   `-Wl,-x -Wl,-dead_strip -fvisibility=hidden` + `install_name` مبهم
+   (موجودين في `build.sh`). `SPHeaderAudit()` بيوريك الباينري الرئيسي شكله إيه
+   دلوقتي عشان تعرف فاضل إيه.
+3. **`onetapoff`** — مش متعمول (مش عارفين الـ selector بتاعه). الباقي كله متعمول.
+
+## البناء
+
+```bash
+bash build.sh              # بيطلع build/SnapPlusAttest.dylib (arm64 + arm64e)
+```
+
+أو من GitHub Actions (الـ workflow موجود وجاهز، بيعمل artifact).
+
+**مهم:** المشروع ده dylib بس — مفيش حاجة بتحقن نفسها. انت اللي بتحقنه.

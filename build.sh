@@ -8,7 +8,9 @@ cd "$(dirname "$0")"
 OUT=${OUT:-build}
 mkdir -p "$OUT"
 
-SRC="Sources/SPPayloads.m Sources/SPShield.m Sources/SPHeaderInject.m Sources/SPDeviceFP.m Sources/SPF2Seal.m Sources/SnapPlusAttest.m"
+SRC="Sources/SPCore.m Sources/SPPayloads.m Sources/SPShield.m Sources/SPHeaderInject.m \
+     Sources/SPDeviceFP.m Sources/SPF2Seal.m Sources/SPArgos.m Sources/SPTelemetry.m \
+     Sources/SPIdentity.m Sources/SPCloak.m Sources/SPBoot.m Sources/SnapPlusAttest.m"
 
 INSTALL_NAME="@executable_path/Frameworks/SnapPlusAttest.dylib"
 MIN_IOS=15.0
@@ -25,7 +27,7 @@ echo "[*] arches: $ARCHS"
 # خطوة 1: فحص syntax سريع (بتقول اسم الملف والخطأ بدقة قبل الـ link)
 xcrun -sdk iphoneos clang -fsyntax-only -fobjc-arc -fblocks \
   -miphoneos-version-min=$MIN_IOS -arch arm64 \
-  -framework Foundation -framework UIKit \
+  -framework Foundation -framework UIKit -framework Security \
   $SRC
 
 # خطوة 2: البناء
@@ -34,7 +36,8 @@ xcrun -sdk iphoneos clang \
   -miphoneos-version-min=$MIN_IOS \
   -fobjc-arc -fblocks -O2 \
   -dynamiclib \
-  -framework Foundation -framework UIKit -framework CoreFoundation \
+  -framework Foundation -framework UIKit -framework CoreFoundation -framework Security \
+  -fvisibility=hidden -Wl,-x -Wl,-dead_strip \
   -install_name "$INSTALL_NAME" \
   -o "$OUT/SnapPlusAttest.dylib" \
   $SRC
