@@ -10,8 +10,8 @@ mkdir -p "$OUT"
 
 SRC="Sources/SPCore.m Sources/SPPayloads.m Sources/SPShield.m Sources/SPHeaderInject.m \
      Sources/SPDeviceFP.m Sources/SPF2Seal.m Sources/SPArgos.m Sources/SPTelemetry.m \
-     Sources/SPIdentity.m Sources/SPCloak.m Sources/SPPayloadPipe.m Sources/SPBoot.m \
-     Sources/SnapPlusAttest.m"
+     Sources/SPIdentity.m Sources/SPCloak.m Sources/SPPayloadPipe.m \
+     Sources/SPBoot.m Sources/SnapPlusAttest.m"
 
 INSTALL_NAME="@executable_path/Frameworks/SnapPlusAttest.dylib"
 MIN_IOS=15.0
