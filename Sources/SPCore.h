@@ -1,5 +1,5 @@
 //
-//  SPCore.h — SnapPlusAttest shared runtime helpers
+//  SPCore.h â SnapPlusAttest shared runtime helpers
 //
 //  Everything the modules below need: marker files, tracing, swizzling by
 //  selector (single class or every loaded class), safe object printing.
@@ -35,6 +35,35 @@ IMP SPSwap(Class cls, SEL sel, IMP newIMP, BOOL classMethod);
 // Swizzle `selName` on every loaded class whose name contains `nameContains`
 // (pass nil for "any class"). Returns how many implementations were replaced.
 NSInteger SPSwapAllClasses(NSString *selName, IMP newIMP, NSString *nameContains);
+
+// ---------------------------------------------------------------- type-safe kill
+//
+// Replacing a method with a stub that does not match its return type is the one
+// way this dylib can crash Snapchat without a single frame of ours on the stack:
+// the caller receives a leftover register value, believes it is an object, and
+// aborts with "unrecognized selector" when it uses it (typically a fast
+// enumeration -> countByEnumeratingWithState:objects:count:).
+//
+// So every "drop this call" hook goes through these three instead of a raw nop.
+// They read the method's own type encoding and pick a stub that is ABI-correct:
+//   void -> nothing, object -> nil, BOOL/int/long -> 0, float/double -> 0.0,
+//   pointer/SEL/Class -> NULL.  Struct / union / array returns are NEVER touched.
+//
+IMP SPStubForReturnType(const char *types);      // NULL = unsupported, skip
+BOOL SPNeutralizeMethod(Method m);               // install type-correct no-op
+void SPNeutralizeSelector(Class cls, SEL sel);   // same, looked up by selector
+
+NSInteger SPSwapAllClassesSafe(NSString *selName, NSString *nameContains);
+NSInteger SPSwapPrefixesSafe(NSString *classContains,
+                             NSArray<NSString *> *selPrefixes);
+
+// Fast-enumeration guard: makes "for (id x in <non-collection>)" iterate zero
+// times instead of throwing. Off with marker nofa_guard.
+void SPInstallFAGuard(void);
+
+// Writes Documents/sp_crash.log on any uncaught ObjC exception. Off with
+// marker nocrashlog.
+void SPInstallCrashLogger(void);
 
 // Same, but for every selector of every class whose name contains the filter
 // and whose selector name starts with one of the given prefixes.
